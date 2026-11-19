@@ -829,6 +829,7 @@ auth.onAuthStateChanged(function(user){
     setupDragDrop();
     showNotif('Selamat datang: '+user.email,'ok');
     document.getElementById('status-fb').textContent = '☁ '+user.email.split('@')[0];
+    monMuat(); // 📡 CURRENT MONITOR — app mana sedang dipantau oleh app Preview
     if(_multiUnsub){_multiUnsub();_multiUnsub=null;}
     _multiUnsub=db.collection('users').doc(user.uid).collection('multiMode').doc('apps').onSnapshot(function(doc){
       if(!doc.exists||!doc.data().apps||doc.data().apps.length===0) return;
@@ -2023,6 +2024,7 @@ function inp(){ return document.getElementById('code-input'); }
 function saveToStorage(){
   try{ localStorage.setItem(KEY_FILE,JSON.stringify({name:S.fileName,content:inp().value,ts:Date.now()})); }
   catch(e){ showNotif('Storan penuh!','err'); }
+  if(S.fileRepo&&S.filePath) monJadual(inp().value,{repo:S.fileRepo,path:S.filePath,name:S.fileName,branch:S.fileBranch},900);
 }
 function loadFromStorage(){
   try{
@@ -3276,6 +3278,7 @@ function multiOnEdit(i){
 function multiSaveEdit(i){
   if(!currentUser) return;
   var mf=_multiFiles[i]; if(!mf||!mf.loaded) return;
+  monJadual(getMultiCardContent(i),mf.config);
   var key=multiEditKey(i); var upd={}; upd[key]=getMultiCardContent(i);
   db.collection('users').doc(currentUser.uid).collection('multiMode').doc('edits').set(upd,{merge:true}).catch(function(){});
 }
@@ -3390,6 +3393,7 @@ function multiRenderItem(i){
   var oldTa=document.getElementById('multi-ta-'+i);
   el.outerHTML=multiRenderItemHTML(i);
   multiFillTA(i,oldTa);
+  var mfM=_multiFiles[i]; if(mfM&&mfM.loaded) monJadual(getMultiCardContent(i),mfM.config); // dimuat / diganti / deploy
 }
 
 function multiFillTA(i,oldTa){
@@ -3447,10 +3451,14 @@ function multiRenderItemHTML(i){
   var _ghBase='https://'+_rp[0]+'.github.io/'+_rp[1]+'/';
   var _ghFile=_ghBase+c.path;
   var taEsc='';
-  return '<div class="multi-app-card" id="multi-card-'+i+'" style="'+(isTarget?'border-color:var(--accent);':'')+'">'+
+  var monOn=_mon.key===monKunci(c);
+  return '<div class="multi-app-card" id="multi-card-'+i+'" style="'+(isTarget?'border-color:var(--accent);':'')+(monOn?'box-shadow:0 0 0 1px var(--green) inset;':'')+'">'+
     '<div class="multi-app-top">'+
       '<div class="multi-app-info">'+
-        '<div class="multi-app-name">'+(isTarget?'🎯 ':'')+c.name+'</div>'+
+        '<div style="display:flex;align-items:center;gap:6px;min-width:0">'+
+          '<div class="multi-app-name" style="flex:0 1 auto;min-width:0">'+(isTarget?'🎯 ':'')+c.name+'</div>'+
+          '<button class="tool-btn" onclick="monTogol('+i+')" title="Jadikan app ini CURRENT MONITOR (app Preview papar kod terkini serta-merta)" style="flex-shrink:0;padding:0 8px;height:22px;font-size:10px;'+(monOn?'background:var(--green);border-color:var(--green);color:#0f0f1a;font-weight:700':'border-color:var(--text2);color:var(--text2)')+'">📡 '+(monOn?'CURRENT MONITOR':'Monitor')+'</button>'+
+        '</div>'+
         '<div class="multi-app-meta">'+c.repo+' · <span style="color:var(--accent)">'+fname+'</span></div>'+
         '<div class="multi-app-status" style="color:'+sc+'">'+mf.status+(mf.hasLocalEdit?' <span style="color:var(--amber);font-size:10px">⚠ belum deploy</span>':'')+'</div>'+
       '</div>'+
@@ -5010,6 +5018,124 @@ function strukturCopy(){
   };
   if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(done).catch(fallback);}
   else fallback();
+}
+
+// ═══════════════════════════════════
+// 📡 CURRENT MONITOR — hantar kod terkini ke app Preview (repo kodedit-preview)
+// users/{uid}/monitor/current = {key,name,repo,path,branch,v,n,size,at,off}
+// users/{uid}/monitor/current/chunks/{0..n-1} = {v,i,t} — kod dipecah 250K aksara (had 1MB setiap dokumen Firestore)
+// Satu masa SATU app sahaja. Ditulis dalam satu batch → Preview tak nampak kod separuh.
+// ═══════════════════════════════════
+var MON_POTONG=250000;
+var _mon={key:'',name:'',timer:null,lastTeks:null,hantar:false,lagi:null};
+function monRef(){ return db.collection('users').doc(currentUser.uid).collection('monitor').doc('current'); }
+function monKunci(c){ return c&&c.repo?(c.repo+'|'+c.path):''; }
+function monMuat(){
+  if(!currentUser) return;
+  monRef().get().then(function(d){
+    var x=d.exists?d.data():{};
+    _mon.key=x.off?'':(x.key||''); _mon.name=x.name||'';
+    if(_multiMode&&_multiFiles.length) multiRender();
+  }).catch(function(){});
+}
+function monTogol(i){
+  var mf=_multiFiles[i]; if(!mf) return;
+  if(!currentUser){showNotif('Log masuk dahulu','err');return;}
+  var k=monKunci(mf.config);
+  if(_mon.key===k){
+    _mon.key=''; _mon.lastTeks=null;
+    monRef().set({key:'',off:true,at:Date.now()},{merge:true}).catch(function(){});
+    multiRender(); showNotif('📡 Monitor dimatikan','info'); return;
+  }
+  _mon.key=k; _mon.name=mf.config.name; _mon.lastTeks=null;
+  multiRender();
+  if(mf.loaded) monHantar(getMultiCardContent(i),mf.config);
+  else monRef().set({key:k,name:mf.config.name,repo:mf.config.repo,path:mf.config.path,off:false,at:Date.now(),menunggu:true},{merge:true}).catch(function(){});
+  showNotif('📡 '+mf.config.name+' kini CURRENT MONITOR','ok');
+}
+function monJadual(content,c,tunda){
+  if(!_mon.key||!currentUser||monKunci(c)!==_mon.key) return;
+  if(content===_mon.lastTeks) return;
+  clearTimeout(_mon.timer);
+  _mon.timer=setTimeout(function(){ monHantar(content,c); },tunda||400);
+}
+function monHantar(content,c){
+  if(!currentUser||!_mon.key||monKunci(c)!==_mon.key) return;
+  if(content===_mon.lastTeks) return;
+  if(_mon.hantar){ _mon.lagi=[content,c]; return; } // tunggu hantaran sebelum siap, kemudian hantar yang terkini sahaja
+  _mon.hantar=true;
+  var v=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  var n=Math.max(1,Math.ceil(content.length/MON_POTONG)),b=db.batch(),ref=monRef(),i;
+  for(i=0;i<n;i++) b.set(ref.collection('chunks').doc(String(i)),{v:v,i:i,t:content.slice(i*MON_POTONG,(i+1)*MON_POTONG)});
+  b.set(ref,{key:_mon.key,name:c.name||_mon.name||'',repo:c.repo,path:c.path,branch:c.branch||'main',v:v,n:n,size:content.length,at:Date.now(),off:false,menunggu:false});
+  b.commit().then(function(){
+    _mon.lastTeks=content;
+    document.getElementById('status-fb').textContent='📡 '+(c.name||'')+' '+new Date().toLocaleTimeString('ms-MY',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  }).catch(function(e){
+    showNotif('📡 Gagal hantar ke Preview: '+(e.code||e.message),'err');
+  }).then(function(){
+    _mon.hantar=false;
+    if(_mon.lagi){ var x=_mon.lagi; _mon.lagi=null; monHantar(x[0],x[1]); }
+  });
+}
+
+// ═══════════════════════════════════
+// 📡 CURRENT MONITOR — hantar kod terkini ke app Preview (repo kodedit-preview)
+// users/{uid}/monitor/current = {key,name,repo,path,branch,v,n,size,at,off}
+// users/{uid}/monitor/current/chunks/{0..n-1} = {v,i,t} — kod dipecah 250K aksara (had 1MB setiap dokumen Firestore)
+// Satu masa SATU app sahaja. Ditulis dalam satu batch → Preview tak nampak kod separuh.
+// ═══════════════════════════════════
+var MON_POTONG=250000;
+var _mon={key:'',name:'',timer:null,lastTeks:null,hantar:false,lagi:null};
+function monRef(){ return db.collection('users').doc(currentUser.uid).collection('monitor').doc('current'); }
+function monKunci(c){ return c&&c.repo?(c.repo+'|'+c.path):''; }
+function monMuat(){
+  if(!currentUser) return;
+  monRef().get().then(function(d){
+    var x=d.exists?d.data():{};
+    _mon.key=x.off?'':(x.key||''); _mon.name=x.name||'';
+    if(_multiMode&&_multiFiles.length) multiRender();
+  }).catch(function(){});
+}
+function monTogol(i){
+  var mf=_multiFiles[i]; if(!mf) return;
+  if(!currentUser){showNotif('Log masuk dahulu','err');return;}
+  var k=monKunci(mf.config);
+  if(_mon.key===k){
+    _mon.key=''; _mon.lastTeks=null;
+    monRef().set({key:'',off:true,at:Date.now()},{merge:true}).catch(function(){});
+    multiRender(); showNotif('📡 Monitor dimatikan','info'); return;
+  }
+  _mon.key=k; _mon.name=mf.config.name; _mon.lastTeks=null;
+  multiRender();
+  if(mf.loaded) monHantar(getMultiCardContent(i),mf.config);
+  else monRef().set({key:k,name:mf.config.name,repo:mf.config.repo,path:mf.config.path,off:false,at:Date.now(),menunggu:true},{merge:true}).catch(function(){});
+  showNotif('📡 '+mf.config.name+' kini CURRENT MONITOR','ok');
+}
+function monJadual(content,c,tunda){
+  if(!_mon.key||!currentUser||monKunci(c)!==_mon.key) return;
+  if(content===_mon.lastTeks) return;
+  clearTimeout(_mon.timer);
+  _mon.timer=setTimeout(function(){ monHantar(content,c); },tunda||400);
+}
+function monHantar(content,c){
+  if(!currentUser||!_mon.key||monKunci(c)!==_mon.key) return;
+  if(content===_mon.lastTeks) return;
+  if(_mon.hantar){ _mon.lagi=[content,c]; return; } // tunggu hantaran sebelum siap, kemudian hantar yang terkini sahaja
+  _mon.hantar=true;
+  var v=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  var n=Math.max(1,Math.ceil(content.length/MON_POTONG)),b=db.batch(),ref=monRef(),i;
+  for(i=0;i<n;i++) b.set(ref.collection('chunks').doc(String(i)),{v:v,i:i,t:content.slice(i*MON_POTONG,(i+1)*MON_POTONG)});
+  b.set(ref,{key:_mon.key,name:c.name||_mon.name||'',repo:c.repo,path:c.path,branch:c.branch||'main',v:v,n:n,size:content.length,at:Date.now(),off:false,menunggu:false});
+  b.commit().then(function(){
+    _mon.lastTeks=content;
+    document.getElementById('status-fb').textContent='📡 '+(c.name||'')+' '+new Date().toLocaleTimeString('ms-MY',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  }).catch(function(e){
+    showNotif('📡 Gagal hantar ke Preview: '+(e.code||e.message),'err');
+  }).then(function(){
+    _mon.hantar=false;
+    if(_mon.lagi){ var x=_mon.lagi; _mon.lagi=null; monHantar(x[0],x[1]); }
+  });
 }
 
 // ═══════════════════════════════════
